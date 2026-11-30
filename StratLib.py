@@ -18,9 +18,10 @@ import QuantLib as ql
 
 #########
 # Scripts — AR live order (AR.py `l` / run*):
-# TAA | US Broad MRs: COS,COS2,CUT,IBS,IBS2,IGQ,MTQ,RSS,STK,YPS
-# | Other MRs: COS3,HMR,JMR | SCI,VCA,VCA2,VCA3,VCA4 | BCS,NGS,SIS,WTS | AHS,GEO,ZBT
+# TAA | US Broad MRs: COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS
+# | Other MRs: COS3,HMR,JMR | SCI,VCA,VCA2,VCA3,VCA4,VCA5 | BCS,NGS,SIS,WTS | AHS,GEO,ZBT
 # (GMR shelved 2026-11-21 → Lab/live-extras/GMRLib.py)
+# (STK shelved 2026-11-28 → Lab/live-extras/STKLib.py)
 # (+ TPP not in AR, kept first)
 #########
 
@@ -380,18 +381,30 @@ def runTAA(yrStart, isSkipTitle=False):
 # US Broad MRs
 #####
 def runCOSCore(yrStart):
-  # Mon/Tue Connors DD | last5 downs ∩ ratio>1 ∩ ¬Fri → SPY ON ×2. Seated @a.
+  # TMT | last5∩down∩ratio>1 | exact3∩ratio>1; outer ¬Fri → SPY ON ×2. Seated @a.
+  # TMT = turnaround Mon/Tue (Connors). L3 = Legend fresh exact-3. SMA on seas+L3 only.
   und, size = 'SPY', 2
   df = pl.getPriceHistory(und, yrStart=yrStart - 1)
-  o, c = df['Open'], df['Close']
+  oS, cS = df['Open'], df['Close']
   ibsS = ql.getIbsS(df)
-  ratioS = (c / c.rolling(200).mean()).rename('Ratio')
+  ratioS = (cS / cS.rolling(200).mean()).rename('Ratio')
   eomS = ql.getNYSEEomS(df.index)
-  ddS = ((c < o) & (o < c.shift(2)) & (ibsS < .3) & (df.index.dayofweek <= 1)).fillna(False)
-  seasonalS = ((eomS <= 5) & (c < c.shift(1)) & (ratioS > 1) & (df.index.dayofweek != 4)).fillna(False)
-  stateS = (ddS | seasonalS).rename('State')
+  dow = df.index.dayofweek
+  isTmtS = (
+    (cS < oS) & (oS < cS.shift(2)) & (ibsS < .3) & (dow <= 1)
+  ).fillna(False).rename('TMT?')
+  isSeasonalS = (
+    (eomS <= 5) & (cS < cS.shift(1)) & (ratioS > 1)
+  ).fillna(False).rename('Seasonal?')
+  isDownS = cS < cS.shift(1)
+  # .eq/.ne treat NaN as not-True (no fillna downcast warning)
+  isL3S = (
+    isDownS.eq(True) & isDownS.shift(1).eq(True) & isDownS.shift(2).eq(True)
+    & isDownS.shift(3).ne(True) & (ratioS > 1)
+  ).rename('L3?')
+  stateS = ((isTmtS | isSeasonalS | isL3S) & (dow != 4)).fillna(False).rename('State')
   #####
-  dp, dw, px, dwI = ql.getOnCloseNextOpen(und, o, c, stateS, size, 'COS', yrStart)
+  dp, dw, px, dwI = ql.getOnCloseNextOpen(und, oS, cS, stateS, size, 'COS', yrStart)
   #####
   d = dict()
   d['dp'] = dp
@@ -399,8 +412,9 @@ def runCOSCore(yrStart):
   d['dpIntraday'] = px
   d['dwIntraday'] = dwI
   d['df'] = df
-  d['ibsS'] = ibsS
-  d['ratioS'] = ratioS
+  d['isTmtS'] = isTmtS
+  d['isSeasonalS'] = isSeasonalS
+  d['isL3S'] = isL3S
   d['stateS'] = stateS.astype(float)
   return d
 
@@ -413,7 +427,8 @@ def runCOS(yrStart, isSkipTitle=False):
   st.header('Table')
   tableS = ul.merge(
     d['df']['Open'].round(2), d['df']['Close'].round(2),
-    d['ibsS'].round(3), d['ratioS'].round(3), d['stateS'], how='inner')
+    d['isTmtS'].astype(int), d['isSeasonalS'].astype(int), d['isL3S'].astype(int),
+    d['stateS'], how='inner')
   ql.stWriteDf(tableS.tail())
   st.header('Weights')
   ql.dwTail(d['dwIntraday'])
@@ -506,6 +521,59 @@ def runCUT(yrStart, isSkipTitle=False):
   st.header('Table')
   df = d['dfDict']['QQQ']
   ql.stWriteDf(ul.merge(df['Close'].round(2), d['cutS'].round(1), how='inner').tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+def runHAMCore(yrStart):
+  # Harami Modified (HAM): SPY L/S Cτ0.40 · mild 1.5×ATR21 · hold1 SC;
+  # stateS = isBullS*1 − isBearS*1 → cleanS; VT 0.32 / maxWgt 1.5.
+  # Seated @b 2026-11-25 (ex-HRM rename; Lab freeze; ART 81).
+  und = 'SPY'
+  volTgt = .32
+  maxWgt = 1.5
+  tau, mildK, atrN = 0.40, 1.5, 21
+  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 1)
+  #####
+  df = dfDict[und]
+  oS, hS, lS, cS = df['Open'], df['High'], df['Low'], df['Close']
+  topS = pd.concat([oS, cS], axis=1).max(axis=1)
+  botS = pd.concat([oS, cS], axis=1).min(axis=1)
+  bodyS = (cS - oS).abs()
+  midS = (topS.shift(1) + botS.shift(1)) / 2.0
+  halfS = bodyS.shift(1) / 2.0
+  isBodyInS = (
+    (topS <= midS + halfS * (1 + tau)) & (botS >= midS - halfS * (1 + tau))
+  ).fillna(False)
+  isMildS = ((hS - lS) < mildK * (hS - lS).rolling(atrN).mean()).fillna(False)
+  isBullS = (
+    (cS.shift(1) < oS.shift(1)) & (cS > oS) & isBodyInS & isMildS
+  ).fillna(False)
+  isBearS = (
+    (cS.shift(1) > oS.shift(1)) & (cS < oS) & isBodyInS & isMildS
+  ).fillna(False)
+  stateS = isBullS.astype(float) * 1.0 - isBearS.astype(float) * 1.0
+  dw[und] = stateS
+  dw = ql.cleanS(dw, isMonthlyRebal=True)
+  dw = dw * (volTgt / hv).clip(0, maxWgt)
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['dfDict'] = dfDict
+  return d
+
+def runHAM(yrStart, isSkipTitle=False):
+  script = 'HAM'
+  if not isSkipTitle:
+    st.header(script)
+  #####
+  d = runHAMCore(yrStart)
+  st.header('Table')
+  df = d['dfDict']['SPY']
+  ql.stWriteDf(ul.merge(
+    df['Open'].round(2), df['High'].round(2), df['Low'].round(2), df['Close'].round(2),
+    how='inner',
+  ).tail())
   st.header('Weights')
   ql.dwTail(d['dw'])
   ql.bt(script, d['dp'], d['dw'], yrStart)
@@ -706,57 +774,6 @@ def runRSS(yrStart,isSkipTitle=False):
   d=runRSSCore(yrStart)
   st.header('Table')
   tableS = ul.merge(d['dp'],d['rsiS'].round(1),d['ibsS'].round(3),d['ratioS'].round(3),d['vixS'],d['vixRatioS'].round(3), d['stateS'].ffill(), how='inner')
-  ql.stWriteDf(tableS.tail())
-  st.header('Weights')
-  ql.dwTail(d['dw'])
-  ql.bt(script, d['dp'], d['dw'], yrStart)
-
-def runSTKCore(yrStart):
-  # SPY Connors 2009 3-bar H/L streak: long 3↓H&↓L + Ratio250>1 + Ratio5<1;
-  # short mirror; exit Ratio5 cross | TS9 fallback fuse (primary=SMA5);
-  # same-close; 1x long / 2x short; no VT.
-  # Dense daily dw (like RSS) — ql.cleanS monthly rebal mis-compounds L/S in ql.bt().
-  # TS dig 2026-11-06: TS9 preferred vs TS8 (avoids 2011 day-8 crash cut); TS10 bounce-cut.
-  und = 'SPY'
-  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 2)
-  df = dfDict[und]
-  hS, lS, cS = df['High'], df['Low'], df['Close']
-  ratio5S = (cS / cS.rolling(5).mean()).rename('Ratio 5D')
-  ratio250S = (cS / cS.rolling(250).mean()).rename('Ratio 250D')
-  isDown3S = (
-    (hS < hS.shift(1)) & (hS.shift(1) < hS.shift(2)) & (hS.shift(2) < hS.shift(3))
-    & (lS < lS.shift(1)) & (lS.shift(1) < lS.shift(2)) & (lS.shift(2) < lS.shift(3))
-  )
-  isUp3S = (
-    (hS > hS.shift(1)) & (hS.shift(1) > hS.shift(2)) & (hS.shift(2) > hS.shift(3))
-    & (lS > lS.shift(1)) & (lS.shift(1) > lS.shift(2)) & (lS.shift(2) > lS.shift(3))
-  )
-  isEntryS = isDown3S & (ratio250S > 1) & (ratio5S < 1)
-  isExitS = ratio5S > 1
-  isEntryShortS = isUp3S & (ratio250S < 1) & (ratio5S > 1)
-  isExitShortS = ratio5S < 1
-  dw[und] = (
-    ql.getStateS_timestop(isEntryS, isExitS, 9, isCleaned=False, isMonthlyRebal=False)
-    - 2 * ql.getStateS_timestop(isEntryShortS, isExitShortS, 9, isCleaned=False, isMonthlyRebal=False)
-  )
-  d = dict()
-  d['dp'] = dp
-  d['dw'] = dw
-  d['dfDict'] = dfDict
-  d['ratio5S'] = ratio5S
-  d['ratio250S'] = ratio250S
-  return d
-
-def runSTK(yrStart, isSkipTitle=False):
-  script = 'STK'
-  if not isSkipTitle:
-    st.header(script)
-  d = runSTKCore(yrStart)
-  st.header('Table')
-  df = d['dfDict']['SPY']
-  tableS = ul.merge(
-    df['Close'].round(2), df['High'].round(2), df['Low'].round(2),
-    d['ratio5S'].round(3), d['ratio250S'].round(3), how='inner')
   ql.stWriteDf(tableS.tail())
   st.header('Weights')
   ql.dwTail(d['dw'])
@@ -1152,6 +1169,58 @@ def runVCA4(yrStart, isSkipTitle=False):
   tableS = ul.merge(
     d['dp'], d['spyS'], d['vvixS'].round(2), d['vvixChgS'].round(3),
     d['ratioS'].round(3), how='inner')
+  ql.stWriteDf(tableS.tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+#####
+# VCA5 — SPY 3↑ ∩ Ratio250<1 ∩ Ratio5>1 → VIXY; exit Ratio5<1 | TS9; ME clean
+#####
+def runVCA5Core(yrStart):
+  und = 'VIXY'
+  etc = ul.spl('SPY')
+  dp, dw, dfDict, _ = ql.btSetup([und] + etc, yrStart=yrStart - 2)
+  spyDf = dfDict['SPY']
+  spyS = spyDf['Close'].rename('SPY')
+  for und2 in etc:
+    dp = dp.drop(und2, axis=1)
+    dw = dw.drop(und2, axis=1)
+  #####
+  hS, lS, cS = spyDf['High'], spyDf['Low'], spyDf['Close']
+  ratio5S = (cS / cS.rolling(5).mean()).rename('Ratio 5D')
+  ratio250S = (cS / cS.rolling(250).mean()).rename('Ratio 250D')
+  isUp3S = (
+    (hS > hS.shift(1)) & (hS.shift(1) > hS.shift(2)) & (hS.shift(2) > hS.shift(3))
+    & (lS > lS.shift(1)) & (lS.shift(1) > lS.shift(2)) & (lS.shift(2) > lS.shift(3))
+  )
+  #####
+  dw[und] = ql.cleanS(
+    ql.applyDates(
+      ql.getStateS_timestop(
+        isUp3S & (ratio250S < 1) & (ratio5S > 1), ratio5S < 1, 9,
+        isCleaned=False, isMonthlyRebal=False,
+      ).fillna(0) > 0, dw) * 1.0,
+    isMonthlyRebal=True,
+  )
+  #####
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['spyS'] = spyS
+  d['ratio5S'] = ratio5S
+  d['ratio250S'] = ratio250S
+  return d
+
+def runVCA5(yrStart, isSkipTitle=False):
+  script = 'VCA5'
+  if not isSkipTitle:
+    st.header(script)
+  #####
+  d = runVCA5Core(yrStart)
+  st.header('Tables')
+  tableS = ul.merge(
+    d['dp'], d['spyS'], d['ratio250S'].round(3), d['ratio5S'].round(3), how='inner')
   ql.stWriteDf(tableS.tail())
   st.header('Weights')
   ql.dwTail(d['dw'])

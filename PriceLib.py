@@ -158,24 +158,44 @@ def getPriceHistoryYahoo(und, yrStart=SHARED_DICT['yrStart']):
   return df
 
 def rtPatch2828(df, und='2828.HK'):
+  """Same-day bar for 2828 after HK close (wall ≥16:29 HKT).
+
+  EODHD EOD is often still on T-1 at this time. Prefer EODHD real-time only when its
+  stamp is CAS-final (≥16:08 HKT). Otherwise use our own feed (Yahoo) for today.
+  """
   now = pendulum.now('Asia/Hong_Kong')
   if now.hour * 60 + now.minute < 16 * 60 + 29:
     return df
   today = now.date()
   if df is None or len(df) == 0 or df.index.max().date() >= today:
     return df
+
+  row = None
+  # 1) EODHD real-time — only if timestamp looks like post-CAS final (≥16:08)
   try:
     q = requests.get(
       f"https://eodhd.com/api/real-time/{und}?api_token={st.secrets['eodhd_api_key']}&fmt=json",
       timeout=20).json()
     qHkt = pendulum.from_timestamp(int(q['timestamp']), tz='UTC').in_timezone('Asia/Hong_Kong')
-    # skip stale quotes (e.g. 15:53 delayed) and other-day last prints
-    if qHkt.date() != today or qHkt.hour * 60 + qHkt.minute < 16 * 60 + 8:
-      return df
-    row = {k: float(q[k.lower()]) for k in ul.spl('Open,High,Low,Close')}
-    vol = q.get('volume')
-    row['Volume'] = 0 if vol in (None, 'NA') else float(vol)
+    if qHkt.date() == today and qHkt.hour * 60 + qHkt.minute >= 16 * 60 + 8:
+      row = {k: float(q[k.lower()]) for k in ul.spl('Open,High,Low,Close')}
+      vol = q.get('volume')
+      row['Volume'] = 0 if vol in (None, 'NA') else float(vol)
   except Exception:
+    row = None
+
+  # 2) Own feed — Yahoo today's bar when EODHD is not final (typical ~16:29)
+  if row is None:
+    try:
+      y = getPriceHistoryYahoo(und, yrStart=max(2000, today.year - 1))
+      y = y.loc[y.index.normalize() == pd.Timestamp(today)]
+      if len(y):
+        r = y.iloc[-1]
+        row = {k: float(r[k]) for k in ul.spl('Open,High,Low,Close,Volume')}
+    except Exception:
+      row = None
+
+  if row is None:
     return df
   df = pd.concat([df, pd.DataFrame([row], index=[pd.Timestamp(today)])])
   return df[~df.index.duplicated(keep='last')].sort_index()

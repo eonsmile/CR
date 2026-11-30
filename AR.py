@@ -42,7 +42,7 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
   # Within each group, scripts are alphabetically sorted (l / weights / run* match StratLib).
   a=.2
   b=.08
-  l = ul.spl('TAA,COS,COS2,CUT,IBS,IBS2,IGQ,MTQ,RSS,STK,YPS,COS3,HMR,JMR,SCI,VCA,VCA2,VCA3,VCA4,BCS,NGS,SIS,WTS,AHS,GEO,ZBT')
+  l = ul.spl('TAA,COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS,COS3,HMR,JMR,SCI,VCA,VCA2,VCA3,VCA4,VCA5,BCS,NGS,SIS,WTS,AHS,GEO,ZBT')
 
   d = {
     # Momentum
@@ -52,12 +52,12 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
     'COS': a,  # _MR
     'COS2': b,  # _MR
     'CUT': b,  # _MR
+    'HAM': b,  # _MR
     'IBS': b,  # _MR
     'IBS2': b,  # _MR
     'IGQ': b,  # _MR    
     'MTQ': b,  # _MR
     'RSS': b,  # _MR
-    'STK': b,  # _MR
     'YPS': b,  # _MR
     #####
     # Other MRs
@@ -71,6 +71,7 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
     'VCA2': b,  # _HEDGES
     'VCA3': b,  # _HEDGES
     'VCA4': b,  # _HEDGES
+    'VCA5': b,  # _HEDGES
     #####
     # Alt1
     'BCS': b,  # _BCS
@@ -147,6 +148,8 @@ if isRunSystems:
   st.divider()
   sl.runCUT(y)
   st.divider()
+  sl.runHAM(y)
+  st.divider()
   sl.runIBS(y)
   st.divider()
   sl.runIBS2(y)
@@ -156,8 +159,6 @@ if isRunSystems:
   sl.runMTQ(y)
   st.divider()
   sl.runRSS(y)
-  st.divider()
-  sl.runSTK(y)
   st.divider()
   sl.runYPS(y)
   st.divider()
@@ -180,6 +181,8 @@ if isRunSystems:
   sl.runVCA3(y)
   st.divider()
   sl.runVCA4(y)
+  st.divider()
+  sl.runVCA5(y)
   st.divider()
   #####
   # Alt1
