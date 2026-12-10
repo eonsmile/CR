@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import requests
 import pendulum
+import re
 import yahooquery
 import curl_cffi
 import warnings
@@ -15,6 +16,18 @@ import os
 import random
 import time
 
+
+def _cryptoDayCacheKey(und, yrStart):
+  # Two stamps per HKT day: pre805 (00:00–08:04) and day (from 08:05).
+  # First miss in a window hits CC once; further calls reuse CACHE_DIR until the other window / next day.
+  d = pendulum.now('Asia/Hong_Kong').format('YYYYMMDD')
+  win = 'day' if _isCryptoPost805() else 'pre805'
+  return f"ccHist_{und}_{int(yrStart)}_{d}_{win}"
+
+def _isCryptoPost805():
+  # Cutover 08:05 Asia/Hong_Kong — fresh histoday once after this, else pre-805 window.
+  now = pendulum.now('Asia/Hong_Kong')
+  return now.hour * 60 + now.minute >= 8 * 60 + 5
 
 def getPriceHistory(und, yrStart=SHARED_DICT['yrStart']):
   dtStart=str(yrStart)+ '-1-1'
@@ -65,18 +78,6 @@ def getPriceHistory(und, yrStart=SHARED_DICT['yrStart']):
   elif und == '2828.HK':
     df = rtPatch2828(df)
   return df
-
-def _isCryptoPost805():
-  # Cutover 08:05 Asia/Hong_Kong — fresh histoday once after this, else pre-805 window.
-  now = pendulum.now('Asia/Hong_Kong')
-  return now.hour * 60 + now.minute >= 8 * 60 + 5
-
-def _cryptoDayCacheKey(und, yrStart):
-  # Two stamps per HKT day: pre805 (00:00–08:04) and day (from 08:05).
-  # First miss in a window hits CC once; further calls reuse CACHE_DIR until the other window / next day.
-  d = pendulum.now('Asia/Hong_Kong').format('YYYYMMDD')
-  win = 'day' if _isCryptoPost805() else 'pre805'
-  return f"ccHist_{und}_{int(yrStart)}_{d}_{win}"
 
 def getPriceHistoryCrypto(und, yrStart=SHARED_DICT['yrStart']):
   # CryptoCompare histoday: at most one API load per und+yrStart per window —
@@ -132,6 +133,34 @@ def getPriceHistoryFred(id, yrStart=SHARED_DICT['yrStart']):
   df = df.replace('.', np.nan).astype(float).dropna()
   df.index.name = None
   return df[id]
+
+def getPriceHistoryNaver(und):
+  """Recent daily OHLC from Naver Finance (Korea). `und` = 6-digit code or *.KO ticker."""
+  code = re.match(r'^(\d{6})', str(und).strip()).group(1)
+  now = pendulum.now('Asia/Seoul')
+  url = (
+    f"https://api.finance.naver.com/siseJson.naver"
+    f"?symbol={code}&requestType=1&startTime={now.subtract(days=10).format('YYYYMMDD')}"
+    f"&endTime={now.format('YYYYMMDD')}&timeframe=day"
+  )
+  with warnings.catch_warnings():
+    warnings.simplefilter('ignore')
+    r = curl_cffi.Session(impersonate="chrome").get(
+      url,
+      headers={'Referer': f'https://finance.naver.com/item/main.naver?code={code}'},
+      timeout=15,
+    )
+  rows = re.findall(
+    r'\[\s*"(\d{8})"\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)',
+    r.text,
+  )
+  df = pd.DataFrame(rows, columns=['date', 'Open', 'High', 'Low', 'Close'])
+  df['date'] = pd.to_datetime(df['date'], format='%Y%m%d')
+  df = df.set_index('date')
+  for c in ul.spl('Open,High,Low,Close'):
+    df[c] = df[c].astype(float)
+  df['Volume'] = 0
+  return df.sort_index()
 
 def getPriceHistoryYahoo(und, yrStart=SHARED_DICT['yrStart']):
   dtStart = str(yrStart) + '-1-1'

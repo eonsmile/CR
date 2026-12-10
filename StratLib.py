@@ -18,16 +18,16 @@ import QuantLib as ql
 
 #########
 # Scripts — AR live order (AR.py `l` / run*):
-# TAA | US Broad MRs: COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS
-# | Other MRs: COS3,HMR,JMR | SCI,VCA,VCA2,VCA3,VCA4,VCA5 | BCS,NGS,SIS,WTS | AHS,GEO,ZBT
+# Elite: TAA | Momentum: FRQ | US Broad MRs: COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS
+# | Other MRs: COS3,HMR,JMR,KMR | SCI,VCA,VCA2,VCA3,VCA4,VCA5 | Etc: AHS,BCS,GEO,ZBT
 # (GMR shelved 2026-11-21 → Lab/live-extras/GMRLib.py)
 # (STK shelved 2026-11-28 → Lab/live-extras/STKLib.py)
-# (+ TPP not in AR, kept first)
+# (NGS/SIS/WTS shelved 2026-12-11 → Lab/live-extras/*Lib.py; Alt1 retired)
+# Core (not in AR): TPP — before Elite
 #########
 
-
 #####
-# TPP (not in AR)
+# Core
 #####
 def runTPP(yrStart,multQ=1,multB=1,multG=1,multD=1,isSkipTitle=False):
   undQ = 'QQQ'
@@ -67,7 +67,8 @@ def runTPP(yrStart,multQ=1,multB=1,multG=1,multD=1,isSkipTitle=False):
   ql.bt(script, dp, dw, yrStart)
 
 #####
-
+# Elite
+#####
 def _getGSBSignalS(df):
   hS = df['High']
   lS = df['Low']
@@ -120,13 +121,25 @@ def _getTOMSignalS(df):
         upStreak = 0
   return stateS
 
-def _getGSSSignalS(idx, prefixes=('christmas', 'new years'), n=3):
-  """1 on the last n NYSE sessions before each matching holiday.
+def _getGSSSignalS(idx, n=12):
+  """GSS = SocGen gold year-end seasonal (name kept; was Xmas/NY 3d).
 
-  Holidays are taken through 31 Jan of next year so a live run in December
-  still sees Christmas / New Year. The window is the exchange calendar, not
-  the truncated price index, so Dec 20 of a three-day window is marked on
-  Dec 20, not rewritten after the holiday.
+  Source: Société Générale commodity strategists (Kitco write-up 2026-12-08) —
+  buy gold at the close of the 12th trading day before year-end; sell at the
+  close of the 12th trading day after the new year starts (~Dec 15–16 →
+  ~Jan 19–20). They cite ~19/26 years green, avg ~2.8% (stronger last decade).
+  Adopted into TAA GLD booth as GSS 2026-12-09 (Lab dig vs old holiday GSS).
+
+  Rule (n=12 default):
+    Buy  at the close of the nth NYSE session before calendar year-end.
+    Sell at the close of the nth NYSE session of the new year.
+  Signal = 1 on every session from buy date through sell date inclusive
+  (long through the sell close); 0 the next session onward.
+
+  Daily exit: when today's GSS is 0 and yesterday's was 1, you exited at
+  yesterday's close (the sell date). While GSS is 1, stay long the seasonal
+  vote. NYSE calendar is used (not the truncated price index) and extends
+  through Feb of next year so a live Dec/Jan run already knows buy+sell.
   """
   idx = pd.DatetimeIndex(idx)
   raw = idx
@@ -135,27 +148,30 @@ def _getGSSSignalS(idx, prefixes=('christmas', 'new years'), n=3):
   norm = idx.normalize()
   today = pd.Timestamp(pendulum.now('America/New_York').to_date_string())
   anchor = max(pd.Timestamp(norm[-1]), today)
-  horizon = pd.Timestamp(year=anchor.year + 1, month=1, day=31)
-  holidays = ql.getNYSEHolidayDates(norm[0], horizon, prefixes)
+  # Need full YE sessions of anchor year + n sessions into next year
+  horizon = pd.Timestamp(year=anchor.year + 1, month=2, day=15)
   cal = pandas_market_calendars.get_calendar('NYSE')
   span0 = (pd.Timestamp(norm[0]) - pd.Timedelta(days=20)).strftime('%Y-%m-%d')
   span1 = (horizon + pd.Timedelta(days=5)).strftime('%Y-%m-%d')
   sess = pd.DatetimeIndex([
-    pd.Timestamp(x).date() for x in cal.schedule(start_date=span0, end_date=span1).index
+    pd.Timestamp(x).normalize()
+    for x in cal.schedule(start_date=span0, end_date=span1).index
   ])
   s = pd.Series(0.0, index=raw).rename('GSS Signal')
-  for H in holidays:
-    before = sess[sess < pd.Timestamp(H).normalize()]
-    if len(before) == 0:
+  years = sorted(set(sess.year) | set(norm.year) | {anchor.year, anchor.year + 1})
+  for y in years:
+    sessY = sess[sess.year == y]
+    if len(sessY) < n:
       continue
-    window = before[-n:]
-    s.iloc[pd.DatetimeIndex(norm).isin(window)] = 1
+    buy = sessY[-n]  # nth session before YE (YE itself = last of sessY)
+    sessNext = sess[sess.year == y + 1]
+    if len(sessNext) < n:
+      continue  # incomplete next year — do not open a half-known window
+    sell = sessNext[n - 1]  # nth session of new year
+    on = (norm >= buy) & (norm <= sell)
+    s.iloc[np.asarray(on)] = 1.0
   return s
 
-
-#####
-# TAA
-#####
 def runTAACore(yrStart):
   # 2026-11-18: GLD booth /3→/4 + VT 0.25→0.285 + HI thr 0.96 (LOO recover)
   volTgt = .285
@@ -270,7 +286,7 @@ def runTAACore(yrStart):
   gtsSignalS = ql.getStateS_minhold(isEntryS, isExitS, 1, isCleaned=False, isMonthlyRebal=False).rename('GTS Signal')
   isCanaryS_GLD_GTS = m(gtsSignalS).rename('GTS')
 
-  # 3. GSS (Christmas / New Year window)
+  # 3. GSS — SocGen year-end gold seasonal (n=12 sess before YE → n=12 into Jan)
   gssSignalS = _getGSSSignalS(df.index)
   isCanaryS_GLD_GSS = m(gssSignalS).rename('GSS')
 
@@ -371,9 +387,43 @@ def runTAA(yrStart, isSkipTitle=False):
   ql.bt(script, d['dp'], d['dw'], yrStart)
 
 #####
+# Momentum
+#####
+def runFRQCore(yrStart):
+  # FRQ: QQQ Fri ∩ Close>Close[2] ∩ ratio>1 → fixed 2×; C→C 1-bar (signal close → next close).
+  # Seated @b 2026-12-08 Momentum. Dig: Chinese HT5∩SMA long C→C.
+  und = 'QQQ'
+  size = 2.0
+  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 1)
+  #####
+  cS = dp[und]
+  ratioS = (cS / cS.rolling(200).mean()).rename('Ratio')
+  isUpS = cS > cS.shift(2)
+  stateS = isUpS & (dp.index.dayofweek == 4) & (ratioS > 1)
+  dw[und] = stateS * size
+  dw = ql.cleanS(dw, isMonthlyRebal=True)
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['ratioS'] = ratioS
+  return d
+
+def runFRQ(yrStart, isSkipTitle=False):
+  script = 'FRQ'
+  if not isSkipTitle:
+    st.header(script)
+  #####
+  d = runFRQCore(yrStart)
+  st.header('Table')
+  ql.stWriteDf(ul.merge(d['dp'].round(2), d['ratioS'].round(3), how='inner').tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+#####
 # Sleeve Core/run defs: keep definition order = AR.py presentation (run*) order.
 # Within each group, scripts are alphabetically sorted.
-# Groups: Momentum (TAA) | US Broad MRs | Other MRs | Hedges | Alt1 | Etc.
+# Groups: Elite (TAA) | Momentum (FRQ) | US Broad MRs | Other MRs | Hedges | Etc.
 # Parked WRS → Lab/live-extras/WRSLib.py (not in this file).
 #####
 
@@ -879,7 +929,8 @@ def runCOS3(yrStart, isSkipTitle=False):
   ql.bt(script, d['dp'], d['dw'], yrStart)
 
 def runHMRCore(yrStart):
-  # 2828.HK: IBS<0.20 & IBS2<0.4 & WPR14<-70; exit IBS>0.50 or 4d; VT 0.32 / maxWgt 1
+  # 2828.HK: IBS<0.15 & IBS2<0.4 & WPR14<-70; exit IBS>0.50 or 4d; VT 0.32 / maxWgt 1
+  # IBS thr .20→.15 2026-12-02 (QuantP 10–20 warn ablation; stand UPI↑ DD↓; Alpha flat).
   # (vs fixed-1: 2017 nearly flat; 2008 DD 32.6%→18.9%). Prior 0.36/1.5 sat on 1.5 cap.
   und = '2828.HK'
   volTgt = .32
@@ -889,7 +940,7 @@ def runHMRCore(yrStart):
   ibsS = ql.getIbsS(df)
   ibs2S = ql.getIbsS(df, n=2).rename('IBS2')
   wprS = ta.willr(df['High'], df['Low'], df['Close'], length=14).rename('WPR')
-  isEntryS = (ibsS < .20) & (ibs2S < .4) & (wprS < -70)
+  isEntryS = (ibsS < .15) & (ibs2S < .4) & (wprS < -70)
   isExitS = ibsS > .50
   stateS = ql.getStateS_timestop(isEntryS, isExitS, 4, isCleaned=True, isMonthlyRebal=True)
   dw[und] = stateS
@@ -929,11 +980,12 @@ def runJMRCore(yrStart):
     dw = dw.drop(und2, axis=1)
     hv = hv.drop(und2, axis=1)
   #####
-  ibs_DXJ = ql.getIbsS(dfDict['DXJ']).rename('IBS DXJ')
-  ibs_EWJ   = ql.getIbsS(dfDict['EWJ']).rename('IBS EWJ')
+  # Align DXJ→EWJ calendar (DXJ can miss a US session → timestop len mismatch).
+  ibs_EWJ = ql.getIbsS(dfDict['EWJ']).rename('IBS EWJ')
+  ibs_DXJ = ql.getIbsS(dfDict['DXJ']).reindex(ibs_EWJ.index).rename('IBS DXJ')
   isEntryS = (ibs_DXJ < .15) & (ibs_EWJ < .3)
-  isExitS  = ibs_DXJ > .7
-  stateS   = ql.getStateS_timestop(isEntryS, isExitS, 7, isCleaned=True, isMonthlyRebal=True)
+  isExitS = ibs_DXJ > .7
+  stateS = ql.getStateS_timestop(isEntryS, isExitS, 7, isCleaned=True, isMonthlyRebal=True)
   #####
   dw['EWJ'] = stateS
   dw['EWJ'] = (dw['EWJ'] * volTgt / hv['EWJ']).clip(0, maxWgt)
@@ -956,6 +1008,42 @@ def runJMR(yrStart,isSkipTitle=False):
   d=runJMRCore(yrStart)
   st.header('Table')
   df2 = ul.merge(d['dp2'],d['ibs_DXJ'].round(3), d['ibs_EWJ'].round(3), how='inner')
+  ql.stWriteDf(df2.tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+def runKMRCore(yrStart):
+  # 069500.KO (KODEX 200): IBS<0.05; exit IBS>0.8; no hib; TS4; VT 0.32 / maxWgt 1
+  # Reseat @b 2026-12-02 (house-hold redraw; prior e.1×.5|hib TS5 VT.32 DD20.9 FAIL).
+  # VT .22→.32 2026-12-02: Harness O+VT dial (VT=32% ∩ MDD<15%; was .22 / MDD6.1% FAIL).
+  # Express live via KOSPI200 futures (KRW); Alpha tape = ETF.
+  und = '069500.KO'
+  volTgt = .32
+  maxWgt = 1.0
+  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 1)
+  df = dfDict[und]
+  ibsS = ql.getIbsS(df)
+  isEntryS = ibsS < .05
+  isExitS = ibsS > .8
+  stateS = ql.getStateS_timestop(isEntryS, isExitS, 4, isCleaned=True, isMonthlyRebal=True)
+  dw[und] = stateS
+  dw = (dw * volTgt / hv).clip(0, maxWgt)
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['dfDict'] = dfDict
+  d['ibsS'] = ibsS
+  return d
+
+def runKMR(yrStart, isSkipTitle=False):
+  script = 'KMR'
+  if not isSkipTitle:
+    st.header(script)
+  d = runKMRCore(yrStart)
+  st.header('Table')
+  df = d['dfDict']['069500.KO']
+  df2 = ul.merge(df['Close'].round(2), d['ibsS'].round(3), how='inner')
   ql.stWriteDf(df2.tail())
   st.header('Weights')
   ql.dwTail(d['dw'])
@@ -1227,167 +1315,6 @@ def runVCA5(yrStart, isSkipTitle=False):
   ql.bt(script, d['dp'], d['dw'], yrStart)
 
 #####
-# Alt1
-#####
-def runBCSCore(yrStart):
-  # BTC trend: >50DMA & >0.8x240d high; monthly; VT 0.20 / maxWgt 1 (Tier-2 und; Harness 2026-11-18)
-  # Renamed BTS→BCS 2026-11-15.
-  volTgt = .20
-  maxWgt = 1.0
-  cS = pl.getPriceHistoryCrypto('BTC', yrStart=yrStart)['Close']
-  ratioS = (cS / cS.rolling(50).mean()).rename('Ratio')
-  ratio2S = (cS / cS.rolling(240).max()).rename('Ratio2')
-  dw = ((ratioS > 1) & (ratio2S > 0.8)).rename('BTC').to_frame()
-  dp = cS.rename('BTC').to_frame()
-  hv = ql.getHV(dp, af=365)
-  dw = ql.cleanS(dw, isMonthlyRebal=True)
-  dw = (dw * volTgt / hv).clip(0, maxWgt)
-  d = dict()
-  d['dp'] = dp
-  d['dw'] = dw
-  d['ratioS'] = ratioS
-  d['ratio2S'] = ratio2S
-  return d
-
-def runBCS(yrStart, isSkipTitle=False):
-  script = 'BCS'
-  if not isSkipTitle:
-    st.header(script)
-  d = runBCSCore(yrStart)
-  st.header('Table')
-  tableS = ul.merge(d['dp'], d['ratioS'].round(3), d['ratio2S'].round(3), how='inner')
-  ql.stWriteDf(tableS.tail())
-  st.header('Weights')
-  ql.dwTail(d['dw'])
-  ql.bt(script, d['dp'], d['dw'], yrStart)
-
-def runNGSCore(yrStart):
-  # UNG idio down SigmaSpike (TS3) OR session-before-EIA WNGSR Nov–Mar (TS1)
-  # Dense timestop per leg → OR → one ql.cleanS (do not clean before OR).
-  # VT 0.32 / maxWgt 1 — was 0.24 (OR MDD-edge); raised 2026-11-18 (2017+ MDD~13.6 PASS).
-  und = 'UNG'
-  volTgt = .32
-  maxWgt = 1.0
-  dp, dw, dfDict, hv = ql.btSetup([und, 'SPY'], yrStart=yrStart - 1)
-  dp = dp[[und]]; dw = dw[[und]]; hv = hv[[und]]
-  #####
-  cS = dfDict[und]['Close']
-  zUNGS = ql.getSigmaSpikeS(cS, prefix='UNG')
-  zSPYS = ql.getSigmaSpikeS(dfDict['SPY']['Close'], prefix='SPY')
-  ratioS = (cS / cS.rolling(200).mean()).rename('Ratio')
-  isEntryAS = ql.applyDatesBoolean((zUNGS < -1.5) & ~(zSPYS < -1) & (ratioS < 1), dw)
-  isPreEiaS = ql.getIsPreEiaEntryS(dw.index)  # last session before WNGSR (Thu default + holidays)
-  isWinterS = pd.Series(dw.index.month, index=dw.index).isin([11, 12, 1, 2, 3])
-  isEntryBS = (isPreEiaS & isWinterS).fillna(False)
-  stateS = (
-    (ql.getStateS_timestop(isEntryAS, isEntryAS & False, 3) > 0)
-    | (ql.getStateS_timestop(isEntryBS, isEntryBS & False, 1) > 0)
-  ).astype(float)
-  stateS = ql.cleanS(stateS, isMonthlyRebal=True)
-  dw[und] = -stateS
-  dw = (dw * volTgt / hv).clip(-maxWgt, 0)
-  d = dict()
-  d['dp'] = dp
-  d['dw'] = dw
-  d['zUNGS'] = zUNGS
-  d['zSPYS'] = zSPYS
-  d['ratioS'] = ratioS
-  d['isPreEiaS'] = isPreEiaS
-  return d
-
-def runNGS(yrStart, isSkipTitle=False):
-  script = 'NGS'
-  if not isSkipTitle:
-    st.header(script)
-  #####
-  d = runNGSCore(yrStart)
-  st.header('Table')
-  ql.stWriteDf(ul.merge(d['dp'], d['zUNGS'].round(2), d['zSPYS'].round(2),
-                     d['ratioS'].round(3), d['isPreEiaS'].astype(int),
-                     how='inner').tail())
-  st.header('Weights')
-  ql.dwTail(d['dw'])
-  ql.bt(script, d['dp'], d['dw'], yrStart)
-
-def runSISCore(yrStart):
-  # SLV SigmaSpike (TS3) OR ChinaLongHoliday (XSHG gap≥5; L→F NYSE closes, nPost=1)
-  # Dense per leg → OR → one ql.cleanS. VT 0.32 / maxWgt 1. Seated @b Alt1.
-  # Spike freeze 2026-11-14; ChinaLongHoliday merge 2026-11-16 (nPost=1 exit).
-  und = 'SLV'
-  volTgt = .32
-  maxWgt = 1.0
-  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 1)
-  #####
-  cS = dfDict[und]['Close']
-  spikeS = ql.getSigmaSpikeS(cS, prefix='SLV')
-  isEntryAS = ql.applyDatesBoolean(spikeS > 1.5, dw)
-  isChinaLongHolidayS = ql.getChinaLongHolidayDenseS(dw.index)
-  stateS = (
-    (ql.getStateS_timestop(isEntryAS, isEntryAS & False, 3) > 0)
-    | isChinaLongHolidayS
-  ).astype(float)
-  stateS = ql.cleanS(stateS, isMonthlyRebal=True)
-  dw[und] = stateS
-  dw = (dw * volTgt / hv).clip(0, maxWgt)
-  d = dict()
-  d['dp'] = dp
-  d['dw'] = dw
-  d['spikeS'] = spikeS
-  d['isChinaLongHolidayS'] = isChinaLongHolidayS
-  return d
-
-def runSIS(yrStart, isSkipTitle=False):
-  script = 'SIS'
-  if not isSkipTitle:
-    st.header(script)
-  #####
-  d = runSISCore(yrStart)
-  st.header('Table')
-  ql.stWriteDf(ul.merge(
-    d['dp'], d['spikeS'].round(2), d['isChinaLongHolidayS'].astype(int),
-    how='inner'
-  ).tail())
-  st.header('Weights')
-  ql.dwTail(d['dw'])
-  ql.bt(script, d['dp'], d['dw'], yrStart)
-
-def runWTSCore(yrStart):
-  # WEAT L/S: ratio10/50 + quiet3; next-open; VT 0.17 / maxWgt 1 (niche rulebook)
-  volTgt, maxWgt, quietN = .17, 1.0, 3
-  und = 'WEAT'
-  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 1)
-  oS = dfDict[und]['Open']
-  cS = dfDict[und]['Close']
-  ratio10S = (cS / cS.shift(10)).rename('Ratio 10D')
-  ratio50S = (cS / cS.shift(50)).rename('Ratio 50D')
-  isLongS = ((ratio10S > 1) & (ratio50S < 1)).fillna(False)
-  isShortS = ((ratio10S < 1) & (ratio50S > 1)).fillna(False)
-  isQuiet3S = ((~isLongS & ~isShortS).rolling(quietN).sum() >= quietN).fillna(False)
-  #####
-  dp[und] = oS.shift(-1)
-  dp.loc[dp.index[-1], und] = dp.loc[dp.index[-2], und]
-  dw[und] = ql.getStateS(isLongS, isShortS | isQuiet3S) - ql.getStateS(isShortS, isLongS | isQuiet3S)
-  dw = ql.cleanS(dw, isMonthlyRebal=True)
-  dw = dw * (volTgt / hv).clip(0, maxWgt)
-  d = dict()
-  d['dp'] = dp
-  d['dw'] = dw
-  d['ratio10S'] = ratio10S
-  d['ratio50S'] = ratio50S
-  return d
-
-def runWTS(yrStart, isSkipTitle=False):
-  script = 'WTS'
-  if not isSkipTitle:
-    st.header(script)
-  d = runWTSCore(yrStart)
-  st.header('Table')
-  ql.stWriteDf(ul.merge(d['dp'], d['ratio10S'].round(3), d['ratio50S'].round(3), how='inner').tail())
-  st.header('Weights')
-  ql.dwTail(d['dw'])
-  ql.bt(script, d['dp'], d['dw'], yrStart)
-
-#####
 # Etc
 #####
 # AHS — Investlab https://investlab.substack.com/p/adaptive-hedge-a-cheaper-way-to-survive
@@ -1451,6 +1378,38 @@ def runAHS(yrStart, isSkipTitle=False):
   st.header('Table')
   ql.stWriteDf(ul.merge(
     d['ratioS'].round(3), d['isGLDNearHHV63S'], how='inner').tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+def runBCSCore(yrStart):
+  # BTC trend: >50DMA & >0.8x240d high; monthly; VT 0.20 / maxWgt 1 (tier-2 und; Harness 2026-11-18)
+  # Renamed BTS→BCS 2026-11-15. Moved Alt1→Etc 2026-12-11.
+  volTgt = .20
+  maxWgt = 1.0
+  cS = pl.getPriceHistoryCrypto('BTC', yrStart=yrStart)['Close']
+  ratioS = (cS / cS.rolling(50).mean()).rename('Ratio')
+  ratio2S = (cS / cS.rolling(240).max()).rename('Ratio2')
+  dw = ((ratioS > 1) & (ratio2S > 0.8)).rename('BTC').to_frame()
+  dp = cS.rename('BTC').to_frame()
+  hv = ql.getHV(dp, af=365)
+  dw = ql.cleanS(dw, isMonthlyRebal=True)
+  dw = (dw * volTgt / hv).clip(0, maxWgt)
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['ratioS'] = ratioS
+  d['ratio2S'] = ratio2S
+  return d
+
+def runBCS(yrStart, isSkipTitle=False):
+  script = 'BCS'
+  if not isSkipTitle:
+    st.header(script)
+  d = runBCSCore(yrStart)
+  st.header('Table')
+  tableS = ul.merge(d['dp'], d['ratioS'].round(3), d['ratio2S'].round(3), how='inner')
+  ql.stWriteDf(tableS.tail())
   st.header('Weights')
   ql.dwTail(d['dw'])
   ql.bt(script, d['dp'], d['dw'], yrStart)

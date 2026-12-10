@@ -42,11 +42,14 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
   # Within each group, scripts are alphabetically sorted (l / weights / run* match StratLib).
   a=.2
   b=.08
-  l = ul.spl('TAA,COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS,COS3,HMR,JMR,SCI,VCA,VCA2,VCA3,VCA4,VCA5,BCS,NGS,SIS,WTS,AHS,GEO,ZBT')
+  l = ul.spl('TAA,FRQ,COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS,COS3,HMR,JMR,KMR,SCI,VCA,VCA2,VCA3,VCA4,VCA5,AHS,BCS,GEO,ZBT')
 
   d = {
-    # Momentum
+    # Elite
     'TAA': a,  # _TAA
+    #####
+    # Momentum
+    'FRQ': b,  # _MOM
     #####
     # US Broad MRs
     'COS': a,  # _MR
@@ -64,6 +67,7 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
     'COS3': b,  # _MR2
     'HMR': b,  # _HMR
     'JMR': b,  # _MR2
+    'KMR': b,  # _KMR (KOSPI200 / 069500; express via futures)
     #####
     # Hedges
     'SCI': b,  # *** review monthly ***
@@ -73,14 +77,9 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
     'VCA4': b,  # _HEDGES
     'VCA5': b,  # _HEDGES
     #####
-    # Alt1
-    'BCS': b,  # _BCS
-    'NGS': b,  # _ALT1
-    'SIS': b,  # _ALT1
-    'WTS': b,  # _ALT1
-    #####
     # Etc
     'AHS': b,  # *** review monthly ***
+    'BCS': b,  # _BCS
     'GEO': b,  # *** review monthly ***
     'ZBT': b,  # *** review monthly ***
   }
@@ -138,6 +137,8 @@ y = int(chosenYear)
 if isRunSystems:
   # Presentation order matches `l` / StratLib Core order.
   # Momentum
+  sl.runFRQ(y)
+  st.divider()
   sl.runTAA(y)
   st.divider()
   #####
@@ -170,6 +171,8 @@ if isRunSystems:
   st.divider()
   sl.runJMR(y)
   st.divider()
+  sl.runKMR(y)
+  st.divider()
   #####
   # Hedges
   sl.runSCI(y)
@@ -185,18 +188,10 @@ if isRunSystems:
   sl.runVCA5(y)
   st.divider()
   #####
-  # Alt1
-  sl.runBCS(y)
-  st.divider()
-  sl.runNGS(y)
-  st.divider()
-  sl.runSIS(y)
-  st.divider()
-  sl.runWTS(y)
-  st.divider()
-  #####
   # Etc
   sl.runAHS(y)
+  st.divider()
+  sl.runBCS(y)
   st.divider()
   sl.runGEO(y)
   st.divider()
