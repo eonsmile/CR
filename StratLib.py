@@ -18,11 +18,13 @@ import QuantLib as ql
 
 #########
 # Scripts — AR live order (AR.py `l` / run*):
-# Elite: TAA | Momentum: FRQ | US Broad MRs: COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS
-# | Other MRs: COS3,HMR,JMR,KMR | SCI,VCA,VCA2,VCA3,VCA4,VCA5 | Etc: AHS,BCS,GEO,ZBT
+# Elite: TAA | Momentum: FRQ | US Broad MRs: COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,WMR,YPS
+# | Other MRs: COS3,HMR,JMR,KMR | SCI,VCA,VCA2,VCA3,VCA4,VCA5 | Cryptos: BCS,ETS | Etc: AHS,GEO,ZBT
 # (GMR shelved 2026-11-21 → Lab/live-extras/GMRLib.py)
 # (STK shelved 2026-11-28 → Lab/live-extras/STKLib.py)
 # (NGS/SIS/WTS shelved 2026-12-11 → Lab/live-extras/*Lib.py; Alt1 retired)
+# (SAA parked 2026-12-14 → Lab/live-extras/SAALib.py; 13 Dec Etc seat undone)
+# (ETS name reused 2026-12-17 — was BNO Donch shelf; now ETH MAMA L/S)
 # Core (not in AR): TPP — before Elite
 #########
 
@@ -212,8 +214,8 @@ def runTAACore(yrStart):
   momS_TIP = (cS_TIP.pct_change(21) + cS_TIP.pct_change(63) + cS_TIP.pct_change(126) + cS_TIP.pct_change(252)) / 4
   isCanaryS_TIP = (momS_TIP > 0).rename('TIP') * 1.0
 
-  # 5. VIX
-  vixS = pl.getPriceHistory('VIX.INDX', yrStart=yrStart - 1)['Close']
+  # 5. VIX — roll on native VIX sessions (alignS=None), then map signal to book calendar
+  vixS = ql.getIndxCloseS('VIX', None, yrStart - 1)
   isCanaryS_VIX_Raw = (vixS < vixS.rolling(10).mean()).rename('VIX Raw') * 1.0
   isCanaryS_VIX = ql.applyDates(isCanaryS_VIX_Raw.rolling(3).sum() >= 2, dp).rename('VIX') * 1.0
 
@@ -485,20 +487,22 @@ def runCOS(yrStart, isSkipTitle=False):
   ql.bt(script, d['dp'], d['dw'], yrStart)
 
 def runCOS2Core(yrStart):
-  # ATM-rush: dVOLI>dVIX ∩ dVOLI>2.5% ∩ ¬Fri → SPY close→next open ×2.
+  # ATM-rush: dVOLI>dVIX ∩ dVOLI>2.5% ∩ ¬Fri ∩ SPY>-3% → SPY close→next open ×2.
   # Fixed 2 (Q+no VT). ¬Fri unlocks fixed2 MDD PASS (keep-Fri fixed2 FAIL ~17%).
-  # Seated @b 2026-11-22. ^VOLI via Yahoo (from mid-2013).
-  und, size, thr = 'SPY', 2, .025
+  # Skip SPY≤−3% same-day: DD insurance 13.4→4.7; UPI 8.6→7.8 (2026-12-11).
+  # Seated @b 2026-11-22; crash skip 2026-12-11. ^VOLI via Yahoo (from mid-2013).
+  und, size, thr, crashThr = 'SPY', 2, .025, -.03
   spyDf = pl.getPriceHistory(und, yrStart=yrStart - 1)
   oS, cS = spyDf['Open'], spyDf['Close']
+  spyRetS = cS.pct_change().rename('SPY%')
   voliS = ql.applyDates(
     pl.getPriceHistoryYahoo('^VOLI', yrStart=yrStart - 1)['Close'], cS).rename('VOLI')
-  vixS = ql.applyDates(
-    pl.getPriceHistory('VIX.INDX', yrStart=yrStart - 1)['Close'], cS).rename('VIX')
+  vixS = ql.getIndxCloseS('VIX', cS, yrStart - 1)
   dVoliS = voliS.pct_change().rename('dVOLI')
   dVixS = vixS.pct_change().rename('dVIX')
   stateS = (
     (dVoliS > dVixS) & (dVoliS > thr) & (spyDf.index.dayofweek != 4)
+    & (spyRetS > crashThr)
   ).fillna(False).rename('State')
   df = ul.merge(
     voliS.rename('VOLI'),
@@ -517,6 +521,7 @@ def runCOS2Core(yrStart):
   d['df'] = df
   d['dVoliS'] = dVoliS
   d['dVixS'] = dVixS
+  d['spyRetS'] = spyRetS
   d['stateS'] = stateS.astype(float)
   return d
 
@@ -532,6 +537,7 @@ def runCOS2(yrStart, isSkipTitle=False):
     d['df']['VIX'].round(2),
     d['df']['SPY Open'].round(2),
     d['df']['SPY Close'].round(2),
+    (100 * d['spyRetS']).round(2).rename('SPY%'),
     d['dVoliS'].round(3), d['dVixS'].round(3),
     d['stateS'], how='inner')
   ql.stWriteDf(tableS.tail())
@@ -549,7 +555,7 @@ def runCUTCore(yrStart):
   #####
   df = dfDict[und]
   cS = df['Close']
-  cutS = ql.getCutlerRsiS(cS, n=3)
+  cutS = ql.getCutlerRSIS(cS, n=3)
   isEntryS = (cutS < 10) & (cutS.shift(1) >= 10)
   isExitS = cS > cS.shift(1)
   stateS = ql.getStateS_timestop(isEntryS, isExitS, 5, isCleaned=True, isMonthlyRebal=True)
@@ -792,7 +798,7 @@ def runRSSCore(yrStart):
   dp, dw, dfDict, hv = ql.btSetup([und],yrStart=yrStart-1)
   #####
   cS = dfDict[und]['Close']
-  vixS = ql.applyDates(pl.getPriceHistory('VIX.INDX',yrStart=yrStart-1)['Close'].rename('VIX'),cS)
+  vixS = ql.getIndxCloseS('VIX', cS, yrStart - 1)
   rsiS = ta.rsi(cS, length=2).rename('RSI2')
   ibsS = ql.getIbsS(dfDict[und],4)
   ratioS = (cS/cS.rolling(200).mean()).rename('Ratio')
@@ -828,6 +834,74 @@ def runRSS(yrStart,isSkipTitle=False):
   st.header('Weights')
   ql.dwTail(d['dw'])
   ql.bt(script, d['dp'], d['dw'], yrStart)
+
+def runWMRCore(yrStart):
+  # Weekly sparse MR (WMR): SPY week<-2% at NYSE week-end → next-open;
+  # skip iff isBW_short & isBW_long (dual backwardation). Else ON.
+  # isBW_short: VIX9D>=VIX (missing VIX9D → True = require ~isBW_long).
+  # isBW_long:  VIX>=VIX3M (missing VIX3M → True).
+  # Consec ON stay + weekly VT rebal; no ME. VT 0.32 / maxWgt 1.5.
+  # Week-end: history = last bar in W-FRI on the tape; tip = NYSE calendar.
+  # 2026-12-15 base (was VIX<VIX3M only): @8+2.00 vs +1.59; n52; DD14.7.
+  und = 'SPY'
+  volTgt, maxWgt, thr = .32, 1.5, -.02
+  dp, dw, dfDict, hv = ql.btSetup([und], yrStart=yrStart - 1)
+  #####
+  df = dfDict[und]
+  oS, cS = df['Open'], df['Close']
+  vixS = ql.getIndxCloseS('VIX', cS, yrStart - 1)
+  vix9DS = ql.getIndxCloseS('VIX9D', cS, yrStart - 1)
+  vix3MS = ql.getIndxCloseS('VIX3M', cS, yrStart - 1)
+  # Missing leg → treat as BW so dual-skip falls back to the other leg (pre-2011 ≡ isBW_long only).
+  isBW_shortS = (vix9DS.isna() | (vix9DS >= vixS)).rename('isBW_short')
+  isBW_longS = (vix3MS.isna() | (vixS >= vix3MS)).rename('isBW_long')
+  weekRetS = cS[ql.getIsNyseWeekEndS(cS.index)].pct_change().rename('WeekRet')
+  isDualBWS = (isBW_shortS & isBW_longS).reindex(weekRetS.index).fillna(True)
+  stateS = ((weekRetS < thr) & ~isDualBWS).astype(float)
+  #####
+  dw[und] = stateS
+  dw = (dw * volTgt / hv).clip(0, maxWgt)
+  dw.loc[dw.index.year < yrStart] = np.nan  # no warmup-yr stamps (else 2007 cal row)
+  dp[und] = oS.shift(-1)  # tip = NA until next session prints
+  #####
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['df'] = df
+  d['vixS'] = vixS
+  d['vix9DS'] = vix9DS
+  d['vix3MS'] = vix3MS
+  d['isBW_shortS'] = isBW_shortS
+  d['isBW_longS'] = isBW_longS
+  d['weekRetS'] = weekRetS
+  return d
+
+def runWMR(yrStart, isSkipTitle=False):
+  script = 'WMR'
+  if not isSkipTitle:
+    st.header(script)
+  #####
+  d = runWMRCore(yrStart)
+  st.header('Table')
+  we = d['weekRetS'].index[d['weekRetS'].index.year >= yrStart]
+  tableS = ul.merge(
+    d['df']['Close'].reindex(we).round(2),
+    d['dp'].iloc[:, 0].reindex(we).round(2).rename('Next Open'),
+    d['vix9DS'].reindex(we).round(2),
+    d['vixS'].reindex(we).round(2),
+    d['vix3MS'].reindex(we).round(2),
+    d['isBW_shortS'].reindex(we).astype(int),
+    d['isBW_longS'].reindex(we).astype(int),
+    d['weekRetS'].reindex(we).round(4),
+    how='inner')
+  ql.stWriteDf(tableS.tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  # ql.bt needs finite tip prices; table keeps honest NA on Next Open
+  dpBt = d['dp'].copy()
+  if dpBt.iloc[-1].isna().any():
+    dpBt.iloc[-1] = dpBt.iloc[-2]
+  ql.bt(script, dpBt, d['dw'], yrStart)
 
 def runYPSCore(yrStart):
   # XLY/XLP 1d ratio thrust > 1.75 x sd60 -> long SPY (ES) same close; TS5
@@ -1084,7 +1158,7 @@ def runVCACore(yrStart):
   spyRatioS = (spyS / spyS.rolling(200).mean()).rename('SPY Ratio')
   ibsS = ql.getIbsS(dfDict['SPY'])
   #####
-  vixS = ql.applyDates(pl.getPriceHistory('VIX.INDX', yrStart=yrStart-1)['Close'], spyS).rename('VIX')
+  vixS = ql.getIndxCloseS('VIX', spyS, yrStart - 1)
   vixRatioS = (vixS / vixS.rolling(10).mean()).rename('VIX Ratio')
   hvS = (spyS.pct_change().rolling(10).std() * math.sqrt(252) * 100).rename('HV')
   eVRPS= (vixS-hvS).rename('eVRPS')
@@ -1132,7 +1206,7 @@ def runVCA2Core(yrStart):
     dp = dp.drop(und2, axis=1)
     dw = dw.drop(und2, axis=1)
   #####
-  vix1DS = ql.applyDates(pl.getPriceHistory('VIX1D.INDX', yrStart=yrStart-1)['Close'], spyS).rename('VIX1D')
+  vix1DS = ql.getIndxCloseS('VIX1D', spyS, yrStart - 1)
   sma3S = vix1DS.rolling(3).mean().rename('VIX1D SMA3')
   isAthS = (spyS == spyS.rolling(252).max()).rename('SPY ATH?')*1
   #####
@@ -1180,7 +1254,7 @@ def runVCA3Core(yrStart):
   isAthS = (spyS == spyS.rolling(252).max()).rename('SPY ATH?')*1
   isGLDUpS = (gldS.pct_change() > 0).rename('GLD↑?')*1
   ratioS = (gldS / gldS.rolling(50).mean()).rename('Ratio')
-  vix9DS = ql.applyDates(pl.getPriceHistory('VIX9D.INDX', yrStart=yrStart-1)['Close'], spyS).rename('VIX9D')
+  vix9DS = ql.getIndxCloseS('VIX9D', spyS, yrStart - 1)
   sma3S = vix9DS.rolling(3).mean().rename('VIX9D SMA3')
   #####
   dw[und] = ql.cleanS(
@@ -1229,7 +1303,7 @@ def runVCA4Core(yrStart):
     dp = dp.drop(und2, axis=1)
     dw = dw.drop(und2, axis=1)
   #####
-  vvixS = ql.applyDates(pl.getPriceHistory('VVIX.INDX', yrStart=yrStart - 1)['Close'], spyS).rename('VVIX')
+  vvixS = ql.getIndxCloseS('VVIX', spyS, yrStart - 1)
   vvixChgS = vvixS.pct_change().rename('VVIX Chg%')
   ratioS = (vvixS / vvixS.rolling(20).mean()).rename('Ratio')
   #####
@@ -1315,6 +1389,132 @@ def runVCA5(yrStart, isSkipTitle=False):
   ql.bt(script, d['dp'], d['dw'], yrStart)
 
 #####
+# Cryptos
+#####
+def runBCSCore(yrStart):
+  # BTC trend: >50DMA & >0.8x240d high; monthly; VT 0.20 / maxWgt 1 (tier-2 und; Harness 2026-11-18)
+  # Renamed BTS→BCS 2026-11-15. Alt1→Etc 2026-12-11; Cryptos section 2026-12-17.
+  volTgt = .20
+  maxWgt = 1.0
+  cS = pl.getPriceHistoryCrypto('BTC', yrStart=yrStart)['Close']
+  ratioS = (cS / cS.rolling(50).mean()).rename('Ratio')
+  ratio2S = (cS / cS.rolling(240).max()).rename('Ratio2')
+  dw = ((ratioS > 1) & (ratio2S > 0.8)).rename('BTC').to_frame()
+  dp = cS.rename('BTC').to_frame()
+  hv = ql.getHV(dp, af=365)
+  dw = ql.cleanS(dw, isMonthlyRebal=True)
+  dw = (dw * volTgt / hv).clip(0, maxWgt)
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['ratioS'] = ratioS
+  d['ratio2S'] = ratio2S
+  return d
+
+def runBCS(yrStart, isSkipTitle=False):
+  script = 'BCS'
+  if not isSkipTitle:
+    st.header(script)
+  d = runBCSCore(yrStart)
+  st.header('Table')
+  tableS = ul.merge(d['dp'], d['ratioS'].round(3), d['ratio2S'].round(3), how='inner')
+  ql.stWriteDf(tableS.tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+def runETSCore(yrStart):
+  # ETH MAMA L/S (TV Hilbert): cross → SC; stop-on-close 2×ATR14; VT / maxWgt 1; af365.
+  # Seated @b 2026-12-17 (variant A dig; name reused — was BNO Donch shelf).
+  # cleanS(state) monthly then VT (house); weights stamp on flips + ME only.
+  # VT 0.1 for now (was VT*0.103 MDD15 2017+ af365).
+  volTgt = .105
+  maxWgt = 1.0
+  atrK, warm = 2.0, 50
+  und = 'ETH'
+  df = pl.getPriceHistoryCrypto(und, yrStart=yrStart - 1)
+  hS, lS, cS = df['High'], df['Low'], df['Close'].rename(und)
+  dp = cS.to_frame()
+  hv = ql.getHV(dp, af=365)
+  medS = (hS + lS) / 2.0
+  mamaDf = ta.mama(medS, fastlimit=0.5, slowlimit=0.05)
+  ratioS = (mamaDf.iloc[:, 0] / mamaDf.iloc[:, 1]).rename('Ratio')
+  isCrossUpS = (ratioS > 1) & (ratioS.shift(1) <= 1)
+  isCrossDnS = (ratioS < 1) & (ratioS.shift(1) >= 1)
+  isCrossUpS.iloc[:warm] = False
+  isCrossDnS.iloc[:warm] = False
+  atrS = ta.atr(hS, lS, cS, length=14)
+  # Cross events only; stop path between events is vectorized on the Series slice.
+  # (Full ffill-only state can't do stop-then-same-bar reverse.)
+  stateS = pd.Series(0.0, index=df.index, name='State')
+  stopS = pd.Series(np.nan, index=df.index, name='Stop')
+  side = 0
+  stop = np.nan
+  prev = None
+  def mFill(isOnS, side, stop):
+    stateS.loc[isOnS] = side
+    stopS.loc[isOnS] = stop
+  for dt in df.index[isCrossUpS | isCrossDnS]:
+    if side != 0 and prev is not None:
+      pathS = (df.index > prev) & (df.index <= dt)
+      hitS = (lS.loc[pathS] <= stop) if side == 1 else (hS.loc[pathS] >= stop)
+      if hitS.any():
+        j = hitS[hitS].index[0]
+        mFill((df.index > prev) & (df.index < j), side, stop)
+        side = 0
+        stop = np.nan
+      else:
+        mFill((df.index > prev) & (df.index < dt), side, stop)
+    a = atrS.loc[dt]
+    a = 0.0 if pd.isna(a) else float(a)
+    if bool(isCrossUpS.loc[dt]) and side != 1:
+      side = 1
+      stop = float(cS.loc[dt]) - atrK * a
+    elif bool(isCrossDnS.loc[dt]) and side != -1:
+      side = -1
+      stop = float(cS.loc[dt]) + atrK * a
+    stateS.loc[dt] = side
+    stopS.loc[dt] = stop if side != 0 else np.nan
+    prev = dt
+  if side != 0 and prev is not None and prev < df.index[-1]:
+    pathS = df.index > prev
+    hitS = (lS.loc[pathS] <= stop) if side == 1 else (hS.loc[pathS] >= stop)
+    if hitS.any():
+      j = hitS[hitS].index[0]
+      mFill((df.index > prev) & (df.index < j), side, stop)
+    else:
+      mFill(pathS, side, stop)
+  dw = stateS.rename(und).to_frame()
+  dw = ql.cleanS(dw, isMonthlyRebal=True)
+  dw = dw * (volTgt / hv).clip(0, maxWgt)
+  d = dict()
+  d['dp'] = dp
+  d['dw'] = dw
+  d['df'] = df
+  d['ratioS'] = ratioS
+  d['stopS'] = stopS
+  d['stateS'] = stateS
+  return d
+
+def runETS(yrStart, isSkipTitle=False):
+  script = 'ETS'
+  if not isSkipTitle:
+    st.header(script)
+  d = runETSCore(yrStart)
+  st.header('Table')
+  # H/L needed to see stop-touch exits (Low≤stop long / High≥stop short → C same)
+  ql.stWriteDf(ul.merge(
+    d['df'][['Close', 'High', 'Low']].round(2),
+    d['ratioS'].round(3),
+    d['stopS'].round(2),
+    d['stateS'].astype(int),
+    how='inner',
+  ).tail())
+  st.header('Weights')
+  ql.dwTail(d['dw'])
+  ql.bt(script, d['dp'], d['dw'], yrStart)
+
+#####
 # Etc
 #####
 # AHS — Investlab https://investlab.substack.com/p/adaptive-hedge-a-cheaper-way-to-survive
@@ -1382,38 +1582,6 @@ def runAHS(yrStart, isSkipTitle=False):
   ql.dwTail(d['dw'])
   ql.bt(script, d['dp'], d['dw'], yrStart)
 
-def runBCSCore(yrStart):
-  # BTC trend: >50DMA & >0.8x240d high; monthly; VT 0.20 / maxWgt 1 (tier-2 und; Harness 2026-11-18)
-  # Renamed BTS→BCS 2026-11-15. Moved Alt1→Etc 2026-12-11.
-  volTgt = .20
-  maxWgt = 1.0
-  cS = pl.getPriceHistoryCrypto('BTC', yrStart=yrStart)['Close']
-  ratioS = (cS / cS.rolling(50).mean()).rename('Ratio')
-  ratio2S = (cS / cS.rolling(240).max()).rename('Ratio2')
-  dw = ((ratioS > 1) & (ratio2S > 0.8)).rename('BTC').to_frame()
-  dp = cS.rename('BTC').to_frame()
-  hv = ql.getHV(dp, af=365)
-  dw = ql.cleanS(dw, isMonthlyRebal=True)
-  dw = (dw * volTgt / hv).clip(0, maxWgt)
-  d = dict()
-  d['dp'] = dp
-  d['dw'] = dw
-  d['ratioS'] = ratioS
-  d['ratio2S'] = ratio2S
-  return d
-
-def runBCS(yrStart, isSkipTitle=False):
-  script = 'BCS'
-  if not isSkipTitle:
-    st.header(script)
-  d = runBCSCore(yrStart)
-  st.header('Table')
-  tableS = ul.merge(d['dp'], d['ratioS'].round(3), d['ratio2S'].round(3), how='inner')
-  ql.stWriteDf(tableS.tail())
-  st.header('Weights')
-  ql.dwTail(d['dw'])
-  ql.bt(script, d['dp'], d['dw'], yrStart)
-
 def runGEOCore(yrStart):
   volTgt = .32
   #####
@@ -1463,7 +1631,6 @@ def runGEO(yrStart, isSkipTitle=False):
   st.header('Weights')
   ql.dwTail(d['dw'])
   ql.bt(script, d['dp'], d['dw'], yrStart)
-
 
 def runZBTCore(yrStart):
   # Carson / Detrick official ZBT dates (table 25 Apr 2025)

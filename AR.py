@@ -42,7 +42,7 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
   # Within each group, scripts are alphabetically sorted (l / weights / run* match StratLib).
   a=.2
   b=.08
-  l = ul.spl('TAA,FRQ,COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,YPS,COS3,HMR,JMR,KMR,SCI,VCA,VCA2,VCA3,VCA4,VCA5,AHS,BCS,GEO,ZBT')
+  l = ul.spl('TAA,FRQ,COS,COS2,CUT,HAM,IBS,IBS2,IGQ,MTQ,RSS,WMR,YPS,COS3,HMR,JMR,KMR,SCI,VCA,VCA2,VCA3,VCA4,VCA5,BCS,ETS,AHS,GEO,ZBT')
 
   d = {
     # Elite
@@ -61,6 +61,7 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
     'IGQ': b,  # _MR    
     'MTQ': b,  # _MR
     'RSS': b,  # _MR
+    'WMR': b,  # _MR
     'YPS': b,  # _MR
     #####
     # Other MRs
@@ -77,9 +78,12 @@ def runAlpha(yrStart, isSkipTitle=False, note=None, isStampArMd=None):
     'VCA4': b,  # _HEDGES
     'VCA5': b,  # _HEDGES
     #####
+    # Cryptos
+    'BCS': b,  # _CRP
+    'ETS': b,  # _CRP
+    #####
     # Etc
     'AHS': b,  # *** review monthly ***
-    'BCS': b,  # _BCS
     'GEO': b,  # *** review monthly ***
     'ZBT': b,  # *** review monthly ***
   }
@@ -161,6 +165,8 @@ if isRunSystems:
   st.divider()
   sl.runRSS(y)
   st.divider()
+  sl.runWMR(y)
+  st.divider()
   sl.runYPS(y)
   st.divider()
   #####
@@ -188,10 +194,14 @@ if isRunSystems:
   sl.runVCA5(y)
   st.divider()
   #####
+  # Cryptos
+  sl.runBCS(y)
+  st.divider()
+  sl.runETS(y)
+  st.divider()
+  #####
   # Etc
   sl.runAHS(y)
-  st.divider()
-  sl.runBCS(y)
   st.divider()
   sl.runGEO(y)
   st.divider()

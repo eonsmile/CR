@@ -265,6 +265,34 @@ def getEiaWngsrReleaseDates(start, end):
   out.extend(by_thu.values())
   return sorted(set(out))
 
+def getIsNyseWeekEndS(idx):
+  """True on the last NYSE session of each Fri-ending week.
+
+  History (all bars except the tip): week-end = last printed bar in that
+  W-FRI period on idx (next bar is a new week, or none yet in-series).
+  Tip (last bar / live today): next bar is unknown, so use the NYSE calendar —
+  True iff the next NYSE session falls in a different W-FRI period.
+  """
+  idxIn = pd.DatetimeIndex(idx)
+  norm = (idxIn.tz_localize(None) if idxIn.tz is not None else idxIn).normalize()
+  wk = norm.to_period('W-FRI')
+  # Historical pattern: last bar of each week on the printed tape
+  isWE = pd.Series(wk.values != pd.Series(wk.values).shift(-1).values, index=idxIn)
+  isWE.iloc[-1] = False
+  # Tip: NYSE calendar decides whether today closes the week
+  tip = pd.Timestamp(norm[-1])
+  cal = pandas_market_calendars.get_calendar('NYSE')
+  nxt = cal.valid_days(
+    start_date=(tip + pd.Timedelta(days=1)).strftime('%Y-%m-%d'),
+    end_date=(tip + pd.Timedelta(days=14)).strftime('%Y-%m-%d'),
+  )
+  if len(nxt) == 0:
+    isWE.iloc[-1] = True
+  else:
+    nxt0 = pd.Timestamp(nxt[0]).tz_localize(None).normalize()
+    isWE.iloc[-1] = tip.to_period('W-FRI') != nxt0.to_period('W-FRI')
+  return isWE.rename('NYSE WeekEnd?')
+
 def getIsPreEiaEntryS(idx):
   """True on the last NYSE session strictly before each WNGSR release date.
 
@@ -400,7 +428,7 @@ def cleanS(s, isMonthlyRebal=True):
 def EMA(s, n):
   return s.ewm(span=n, min_periods=n, adjust=False).mean().rename('EMA')
 
-def getCutlerRsiS(closeS, n=3):
+def getCutlerRSIS(closeS, n=3):
   # Cutler RSI: SMA of gains/losses (not Wilder RMA).
   # pandas_ta_classic.ta.rsi is Wilder-only — no Cutler/mamode hook; use ta.sma on up/down.
   d = closeS.diff()
@@ -429,6 +457,16 @@ def getIbsS(df,n=1):
     ibsS = (df['Close'] - lS) / (hS - lS)
   ibsS.name = 'IBS'
   return ibsS
+
+def getIndxCloseS(und, alignS, yrStart):
+  # EODHD index Close (VIX / VIX3M / VIX1D / …). alignS=None → native index calendar
+  # (e.g. TAA VIX canary rolls on VIX sessions); else pad/ffill onto alignS.index.
+  ticker = und if str(und).endswith('.INDX') else f'{und}.INDX'
+  name = ticker.replace('.INDX', '')
+  s = pl.getPriceHistory(ticker, yrStart=yrStart)['Close'].rename(name)
+  if alignS is None:
+    return s
+  return applyDates(s, alignS).rename(name)
 
 def getIsGLDNearHHV63S(df, thr, lb=63):
   # True when GLD Close is within (1-thr) of the lb-day Highest High Value (HHV).

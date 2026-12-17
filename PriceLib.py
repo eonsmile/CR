@@ -29,6 +29,18 @@ def _isCryptoPost805():
   now = pendulum.now('Asia/Hong_Kong')
   return now.hour * 60 + now.minute >= 8 * 60 + 5
 
+def _trimCryptoPreList(df):
+  # Floor 2010-7-16 (BTC earliest useful tape); then drop zero/neg Close before first real print.
+  if df is None or len(df) == 0 or 'Close' not in df.columns:
+    return df
+  df = df.loc[df.index > pd.Timestamp('2010-7-16')]
+  if len(df) == 0:
+    return df
+  ok = df['Close'].astype(float) > 0
+  if not ok.any():
+    return df
+  return df.loc[df.index >= df.index[ok.argmax()]].copy()
+
 def getPriceHistory(und, yrStart=SHARED_DICT['yrStart']):
   dtStart=str(yrStart)+ '-1-1'
   if und.endswith('.T') or und.endswith('.TO'):
@@ -80,17 +92,17 @@ def getPriceHistory(und, yrStart=SHARED_DICT['yrStart']):
   return df
 
 def getPriceHistoryCrypto(und, yrStart=SHARED_DICT['yrStart']):
-  # CryptoCompare histoday: at most one API load per und+yrStart per window —
-  # pre-08:05 HKT, then again after 08:05 for the rest of that HKT day. Key rolls with date.
+  # CryptoCompare histoday for fsym=und (BTC, ETH, …): at most one API load per
+  # und+yrStart per window — pre-08:05 HKT, then again after 08:05 for that HKT day.
+  # Key rolls with date; same CACHE_DIR persist as other PriceLib feeds.
   cacheKey = _cryptoDayCacheKey(und, yrStart)
   hit = ul.cachePersist('r', cacheKey, expireMins=36 * 60)
   if hit is not None:
-    return hit
+    return _trimCryptoPreList(hit)
   keys = [k for k in ul.spl(os.getenv('CC_API_KEYS', '')) if k]
   if not keys:
     raise RuntimeError('cryptocompare histoday: CC_API_KEYS empty')
   random.shuffle(keys)
-  last = None
   data = None
   # ConnectionReset / timeout / rate-limit: rotate key + retry.
   for attempt in range(max(3, len(keys))):
@@ -98,30 +110,28 @@ def getPriceHistoryCrypto(und, yrStart=SHARED_DICT['yrStart']):
     z = f"https://min-api.cryptocompare.com/data/v2/histoday?fsym={und}&tsym=USD&allData=true&api_key={key}"
     try:
       j = requests.get(z, timeout=30).json()
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-      last = f"{type(e).__name__}: {e}"
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
       time.sleep(1.5)
       continue
     data = j.get('Data')
     if j.get('Response') == 'Success' and isinstance(data, dict) and data.get('Data'):
       break
-    last = j.get('Message') or j
     data = None
     time.sleep(0.5)
   else:
     # CC dead — Yahoo last resort so AR/TAA don't crash on 10054 / rate-limit.
     df = getPriceHistoryYahoo(f'{und}-USD', yrStart=yrStart)
-    df = df[df.index > pd.Timestamp('2010-7-16')]
+    df = _trimCryptoPreList(df)
     ul.cachePersist('w', cacheKey, df)
     return df
   df = pd.DataFrame(data['Data'])
   df['date'] = [pendulum.from_timestamp(s).naive() for s in df['time']]
-  df = df[df['date'] > '2010-7-16']
   df['open'] = df['close'].shift()
   df = df[['date', 'open', 'high', 'low', 'close', 'volumefrom']]
   df = df.set_index('date')
   df.columns = ul.spl('Open,High,Low,Close,Volume')
   df = df.sort_values(by=['date']).round(10)
+  df = _trimCryptoPreList(df)
   ul.cachePersist('w', cacheKey, df)
   return df
 
